@@ -1,0 +1,38 @@
+program ::= { statement }
+
+statement ::= declaration | expression
+
+declaration ::= variable_declaration | function_declaration
+expression ::= assignment
+assignment ::= pipe [("=") expression]
+
+pipe           ::= logic_or { "|>" logic_or }
+logic_or       ::= logic_and { "||" logic_and }
+logic_and      ::= equality { "&&" equality }
+equality       ::= comparison { ("==" | "!=") comparison }
+comparison     ::= additive { ("<" | "<=" | ">" | ">=") additive }
+additive       ::= multiplicative { ("+" | "-") multiplicative }
+multiplicative ::= unary { ("*" | "/" | "%") unary }
+unary          ::= ("-" | "!") unary | postfix
+
+postfix        ::= primary { "." IDENT
+                        | "[" expr "]"
+                        | "(" [ arg_list ] ")" }
+
+(* primary：原子表达式 *)
+primary     ::= NUMBER | STRING | "true" | "false"
+              | IDENT
+              | "self"
+              | "(" expr ")"
+              | array_literal
+              | lambda
+              | block                    (* 块本身就是表达式 *)
+              | if_expr
+              | match_expr
+              | for_expr
+              | while_expr
+              | loop_expr
+              | spawn_expr
+              | return_expr
+              | break_expr
+              | continue_expr
