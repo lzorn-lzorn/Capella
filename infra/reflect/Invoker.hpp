@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -89,6 +90,45 @@ template <typename A>
 
 namespace impl {
 
+// ========================= Lambda 注册支撑(REFL_LAMBDA 条目) =========================
+
+template <typename>
+inline constexpr bool AlwaysFalse = false;
+
+/**
+ * @brief lambda 签名萃取: decltype(&L::operator()) 复用 FunctionTraits
+ * @note 泛型 lambda(模板 operator())无单一签名 → static_assert 明确诊断
+ */
+template <typename L, typename = void>
+struct LambdaSignature {
+    static_assert(AlwaysFalse<L>,
+                  "REFL_LAMBDA: 仅支持非泛型 lambda(operator() 不能是模板)");
+};
+template <typename L>
+struct LambdaSignature<L, std::void_t<decltype(&L::operator())>> {
+    using Pointer = decltype(&L::operator());
+    using Traits = FunctionTraits<Pointer>;
+};
+
+/**
+ * @brief lambda 静态权威拷贝存储
+ * @note 每个 lambda 表达式有唯一闭包类型 → 每份捕获状态互不串扰;
+ *       注册期(静态初始化, 单线程)由 MakeLambda 触发 ensure 拷贝构造;
+ *       调用期只读 V, 无锁安全; 析构函数不运行(程序期注册型调用约定)
+ */
+template <typename L>
+struct LambdaReg {
+    static inline std::optional<L> Box;
+    static inline L *V = nullptr;
+    static L *ensure(const L &Lm) {
+        if (V == nullptr) {
+            Box.emplace(Lm);
+            V = &*Box;
+        }
+        return V;
+    }
+};
+
 // 返回形态 → 结果槽写入(Invoker 公共部分)
 template <typename R, typename Callable>
 void writeResult(Callable &&Call, CallFrame &Frame) {
@@ -128,15 +168,20 @@ void writeResult(Callable &&Call, CallFrame &Frame) {
         Frame.Result->assignTrivial(std::addressof(Value), sizeof(R));
     } else {
         R Value = std::forward<Callable>(Call)();
-        const TypeMeta *Meta = metaOf<R>();
-        if (!Meta) {
-            throwInvalidArgumentException(std::source_location::current(),
-                                          "reflect: value return of unregistered type '{}'",
-                                          qualifiedNameOf<R>());
-        }
         if (!Frame.Result) {
             throwInvalidArgumentException(std::source_location::current(),
                                           "reflect: missing result slot for value return");
+        }
+        const TypeMeta *Meta = metaOf<R>();
+        if (!Meta) {
+            // 补丁③: 未注册的类值返回(如 std::string)装箱为独占所有权载荷,
+            // 消费端按返回形状解释载荷(旧行为直接抛"unregistered type")
+            auto *Heap = new R(std::move(Value));
+            Frame.Result->reset();
+            *Frame.Result = ValueBox::adopt(
+                nullptr, EStorageKind::Unique, Heap,
+                +[](void *P) { delete static_cast<R *>(P); });
+            return;
         }
         Frame.Result->assignMove(Meta, std::addressof(Value));
     }
@@ -189,6 +234,30 @@ template <typename Ty, typename... A>
                               unpackArg<A>(Frame.Args[I], Scratch)...);
         };
         Call(std::index_sequence_for<A...>{});
+    };
+}
+
+/**
+ * @brief Lambda Invoker(REFL_LAMBDA; 按类型回访 LambdaReg<L> 的静态拷贝)
+ * @tparam L lambda 闭包类型
+ * @note 调用经 LambdaReg<L>::V 的静态存储拷贝 —— 无需函数指针/可寻址名字,
+ *       捕获状态在注册期被拷贝进静态存储(mutable lambda 亦受支持)
+ */
+template <typename L>
+[[nodiscard]] Invoker makeLambdaInvoker() {
+    using Traits = typename impl::LambdaSignature<L>::Traits;
+    using Arguments = typename Traits::Arguments;
+    return +[](CallFrame &Frame) {
+        ScratchFrame &Scratch = *static_cast<ScratchFrame *>(Frame.Scratch);
+        auto Call = [&]<size_t... I>(std::index_sequence<I...>) -> decltype(auto) {
+            return (*impl::LambdaReg<L>::V)(
+                unpackArg<std::tuple_element_t<I, Arguments>>(Frame.Args[I], Scratch)...);
+        };
+        impl::writeResult<typename Traits::Return>(
+            [&]() -> decltype(auto) {
+                return Call(std::make_index_sequence<std::tuple_size_v<Arguments>>{});
+            },
+            Frame);
     };
 }
 

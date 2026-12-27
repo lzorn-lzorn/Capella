@@ -68,3 +68,9 @@ Testing/
 .cache/
 .idea/
 .vscode/
+
+# Zig 脚本工程产物(宿主运行/zig build 生成; 提交时保留 binding 与 build.zig 样板)
+script/wasm/
+script/.zig-cache/
+script/zig-out/
+script/wasm/_zig_build.log

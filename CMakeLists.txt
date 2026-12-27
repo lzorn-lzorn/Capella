@@ -32,10 +32,36 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ---- Lua 5.4.9 静态库（源码: lua-compiler/ 官方仓库 clone）---------------------
 add_subdirectory(lua-compiler)
 
+# ---- WAMR（wasm-micro-runtime）解释器核心静态库 -------------------------------
+# 嵌入模式（官方 runtime_lib.cmake 路径）: 只开经典解释器 + 内建 libc，
+# 不开 AOT/JIT/WASI（脚本沙箱不需要系统调用面）。
+set(WAMR_ROOT_DIR ${CMAKE_SOURCE_DIR}/wasm/wasm-micro-runtime)
+set(WAMR_BUILD_INTERP 1)          # 解释器核心（默认关闭，必须显式开启）
+set(WAMR_BUILD_FAST_INTERP 1)      # 快速解释器: native 调用走寄存器实参约定
+set(WAMR_BUILD_AOT 0)
+set(WAMR_BUILD_JIT 0)
+set(WAMR_BUILD_FAST_JIT 0)
+set(WAMR_BUILD_LIBC_BUILTIN 1)    # wasm 侧内建 libc（Zig freestanding 不用，但保留）
+set(WAMR_BUILD_LIBC_WASI 0)
+set(WAMR_BUILD_REF_TYPES 1)      # Zig 0.17 输出带 element/table 段（Wasm 2.0）
+set(WAMR_BUILD_PLATFORM windows)
+list(APPEND CMAKE_MODULE_PATH ${WAMR_ROOT_DIR}/build-scripts)
+include(${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake)
+add_library(capella_wamr STATIC ${WAMR_RUNTIME_LIB_SOURCE})
+target_include_directories(capella_wamr PUBLIC ${WAMR_ROOT_DIR}/core/iwasm/include)
+add_library(capella::wamr ALIAS capella_wamr)
+if(MSVC)
+    target_compile_definitions(capella_wamr PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+    )
+endif()
+
 # ---- sandbox 可执行文件（完整宿主程序，入口 sandbox/main.cpp）----------------
-add_executable(sandbox sandbox/main.cpp)
+add_executable(sandbox sandbox/Main.cpp)
 # luacpp: header-only 封装层（LuaVM/桥接层使用其 push/check/wrap_callable）
-target_link_libraries(sandbox PRIVATE capella::lua capella::luacpp)
+target_link_libraries(sandbox PRIVATE capella::lua capella::luacpp capella::wamr)
 # <infra/...> 以仓库根为 include 根; <LuaVM.hpp> 在 lua-compiler/ 根目录
 target_include_directories(sandbox PRIVATE
     ${CMAKE_SOURCE_DIR}

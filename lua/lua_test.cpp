@@ -1,4 +1,4 @@
-#include <lua.hpp>
+﻿#include <lua.hpp>
 #include <LuaVM.hpp>
 
 #include <charconv>
@@ -393,7 +393,7 @@ int host_get_engine_shared(lua_State* L) {
 
 // ---------------------------------------------------------------------------
 // 5. 反射注入示例 —— 基于 infra::reflect 的"任意 C++ 对象 -> Lua"工业级流程
-//    类型侧: REFLECT_EXPORT/REFLECT_MEMBERS/REFLECT_ENUM/REFLECT_MODULE 静态登记
+//    类型侧: REFL_TYPE/REFL_ENUM/REFL_MODULES 静态登记
 //    宿主侧: bootstrap() → LuaReflectBridge::bake() → push_ref 注入
 //    覆盖: 值对象构造 / 字段读写 / 方法(反射类型参数与返回) / 属性 /
 //          枚举 / 模块自由函数 / 引用注入 / 借用返回 + 保活锚
@@ -407,14 +407,13 @@ struct Point {
     std::string to_string() const {
         return std::format("Point({:.4g}, {:.4g})", x, y);
     }
-    REFLECT_EXPORT(Point, ::infra::ReflectNullBase, "sandbox", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("x", &Point::x, ())),
-        (REFLECT_FIELD("y", &Point::y, ())),
-        (REFLECT_METHOD("length", &Point::length, ())),
-        (REFLECT_METHOD("add", &Point::add, ())),
-        (REFLECT_CTOR((double, double), "new", ()))
-    )
+    REFL_TYPE(Point, "sandbox",
+        MODULE_NAME("sandbox"),
+        FIELD(x),
+        FIELD(y),
+        METHOD(length),
+        METHOD(add),
+        CTOR(CTOR_PARAMS((double, double)), CTOR_NAME("new")))
 };
 
 struct Line {
@@ -429,14 +428,13 @@ struct Line {
         return std::format("Line({:.4g},{:.4g} -> {:.4g},{:.4g})",
                            a.x, a.y, b.x, b.y);
     }
-    REFLECT_EXPORT(Line, ::infra::ReflectNullBase, "sandbox", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("a", &Line::a, ())),
-        (REFLECT_FIELD("b", &Line::b, ())),
-        (REFLECT_METHOD("length", &Line::length, ())),
-        (REFLECT_METHOD("midpoint", &Line::midpoint, ())),
-        (REFLECT_CTOR((double, double, double, double), "new", ()))
-    )
+    REFL_TYPE(Line, "sandbox",
+        MODULE_NAME("sandbox"),
+        FIELD(a),
+        FIELD(b),
+        METHOD(length),
+        METHOD(midpoint),
+        CTOR(CTOR_PARAMS((double, double, double, double)), CTOR_NAME("new")))
 };
 
 struct Thermometer {
@@ -446,14 +444,13 @@ struct Thermometer {
     std::string to_string() const {
         return std::format("Thermometer({:.4g} °C)", celsius);
     }
-    REFLECT_EXPORT(Thermometer, ::infra::ReflectNullBase, "sandbox", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("celsius", &Thermometer::celsius, ())),
-        (REFLECT_METHOD("get_fahrenheit", &Thermometer::get_fahrenheit, ())),
-        (REFLECT_METHOD("set_fahrenheit", &Thermometer::set_fahrenheit, ())),
-        (REFLECT_PROPERTY("fahrenheit", "get_fahrenheit", "set_fahrenheit", ())),
-        (REFLECT_CTOR((double), "new", ()))
-    )
+    REFL_TYPE(Thermometer, "sandbox",
+        MODULE_NAME("sandbox"),
+        FIELD(celsius),
+        METHOD(get_fahrenheit),
+        METHOD(set_fahrenheit),
+        PROPERTY(fahrenheit, get_fahrenheit, set_fahrenheit),
+        CTOR(CTOR_PARAMS((double)), CTOR_NAME("new")))
 };
 
 struct GameConfig {
@@ -463,12 +460,11 @@ struct GameConfig {
     std::string to_string() const {
         return std::format("GameConfig({}x{}, '{}')", width, height, title);
     }
-    REFLECT_EXPORT(GameConfig, ::infra::ReflectNullBase, "sandbox", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("width", &GameConfig::width, ())),
-        (REFLECT_FIELD("height", &GameConfig::height, ())),
-        (REFLECT_FIELD("title", &GameConfig::title, ()))
-    )
+    REFL_TYPE(GameConfig, "sandbox",
+        MODULE_NAME("sandbox"),
+        FIELD(width),
+        FIELD(height),
+        FIELD(title))
 };
 
 struct Database {
@@ -477,20 +473,19 @@ struct Database {
     void add_log(std::string s) { logs.push_back(std::move(s)); }
     std::size_t size() const { return logs.size(); }
     const std::string& at(int i) const { return logs.at(static_cast<std::size_t>(i)); }
-    REFLECT_EXPORT(Database, ::infra::ReflectNullBase, "sandbox", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("name", &Database::name, ())),
-        (REFLECT_METHOD("add_log", &Database::add_log, ())),
-        (REFLECT_METHOD("size", &Database::size, ())),
-        (REFLECT_METHOD("at", &Database::at, ()))
-    )
+    REFL_TYPE(Database, "sandbox",
+        MODULE_NAME("sandbox"),
+        FIELD(name),
+        METHOD(add_log),
+        METHOD(size),
+        METHOD(at))
 };
 
-// 枚举: REFLECT_ENUM 于命名空间作用域（Lua 侧为常量表）
+// 枚举: REFL_ENUM 于命名空间作用域（Lua 侧为常量表）
 enum class Color : int32_t { Red = 0, Green = 1, Blue = 2 };
-REFLECT_ENUM(Color, int32_t, "sandbox", (), (Red, 0), (Green, 1), (Blue, 2))
+REFL_ENUM(Color, int32_t, "sandbox", "sandbox", (), (Red, 0), (Green, 1), (Blue, 2))
 
-// 模块自由函数: REFLECT_MODULE 于命名空间作用域（Lua 侧为函数表）
+// 模块自由函数: MODULE_NAME 于命名空间作用域（Lua 侧为函数表）
 long long now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -499,10 +494,9 @@ long long now_ms() {
 double clamp(double v, double lo, double hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
-REFLECT_MODULE(sandbox_utils, "sandbox_utils", (),
-    (REFLECT_FUNCTION("now_ms", &sandbox::now_ms, ())),
-    (REFLECT_FUNCTION("clamp", &sandbox::clamp, ()))
-)
+REFL_MODULES(sandbox_utils, "sandbox", "sandbox_utils", (),
+    FUNCTION("now_ms", &sandbox::now_ms, FN_PARAMS()),
+    FUNCTION("clamp", &sandbox::clamp, FN_PARAMS()))
 
 }  // namespace sandbox
 

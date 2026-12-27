@@ -1,9 +1,9 @@
-#pragma once
+﻿#pragma once
 // =============================================================================
 //  reflect_lua.hpp —— infra::reflect → Lua VM 桥接层（消费者适配器）
 //
 //  工业级注入流程（宿主启动路径）:
-//     1) 注册   : C++ 类型经 REFLECT_EXPORT/REFLECT_ENUM/REFLECT_MODULE 静态登记
+//     1) 注册   : C++ 类型经 REFL_TYPE/REFL_ENUM/REFL_MODULES 静态登记
 //     2) 引导   : TypeRegistry::instance().bootstrap()
 //                 —— 排空静态队列 → declare/define/resolve → 校验/拓扑/发布
 //     3) 烘焙   : LuaReflectBridge::bake(L) 把已发布元数据装进 Lua VM

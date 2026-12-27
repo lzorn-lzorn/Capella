@@ -1,14 +1,19 @@
-# Capella — Lua 5.4.9 解释器沙箱（C++23 宿主）
+﻿# Capella — Lua 5.4.9 解释器沙箱 + Zig/WebAssembly 脚本运行时（C++23 宿主）
 
 在 `sandbox/main.cpp` 中完整构建的 Lua 解释器环境：Lua 5.4.9 以静态库方式
 嵌入，宿主程序使用 C++23，并通过 Lua C API 把 C++ 对象/函数暴露给 Lua
 脚本（"Lua 拿到 C++ 的 API"）。
 
+**新增（本分支）**：基于 `infra::reflect` 反射 + WAMR（wasm-micro-runtime）
++ Zig 的 **WebAssembly 脚本运行时**——反射自动生成 C API 并绑定进 WASM，
+Zig 脚本编译为 wasm 字节码后即可调用全部已反射的 C++ API。设计文档见
+[docs/wasm-zig-runtime-design.md](docs/wasm-zig-runtime-design.md)。
+
 ## 目录结构
 
 ```
 .
-├── CMakeLists.txt        # 顶层构建脚本（C++23 + Lua 静态库 + sandbox 目标）
+├── CMakeLists.txt        # 顶层构建脚本（C++23 + Lua 静态库 + WAMR vmlib + sandbox 目标）
 ├── infra/                # infra::reflect 反射库（自 infra 工程摘入, 按 <infra/...> 布局）
 │   ├── reflect/          #   TypeId/TypeShape/TypeMeta/Value/Registry/Entry/Invoker/Producer
 │   ├── common/Exception.hpp   # 最小垫片（原 infra/common 未随附）
@@ -20,12 +25,23 @@
 │   ├── include/luacpp/   #   C++ 风格封装层（luacpp.hpp + 反射桥接 reflect_lua.hpp）
 │   ├── tests/            #   封装层自测 wrapper_demo.cpp
 │   └── manual/ testes/   #   官方参考手册源码与测试套件（不参与构建）
-├── lua/                  # 项目自己的 Lua 代码（脚本/模块，非解释器源码）
-│   └── annotations/      #   C++ 注入 API 的 EmmyLua 类型声明（供 IDE 静态分析）
-└── sandbox/
-    ├── main.cpp          # 宿主程序：REPL / 脚本运行 / -e / --call，及全部 C++ API 绑定
-    ├── demo.lua          # 手工绑定演示（Vec3/Counter/Engine）
-    └── reflect_demo.lua  # 反射注入演示（任意 C++ 对象 -> Lua）
+├── wasm/                 # WAMR（wasm-micro-runtime 2.4.x）源码 clone（嵌入构建 vmlib）
+├── sandbox/
+│   ├── Main.cpp          # 宿主程序：REPL / 脚本运行 / -e / --call，及全部 C++ API 绑定
+│   │                     #   + Zig/WASM 全流程 demo（引导→烘焙→生成绑定→编译→运行→断言）
+│   ├── WasmHost.hpp      # 反射 → C ABI 烘焙器（API 表/句柄表/固定 C thunk/Zig 绑定生成）
+│   ├── WasmEngine.hpp    # WAMR 运行时封装 + Zig 工具链与字节码缓存
+│   ├── DemoApi.hpp       # 演示 C++ API（Vec3/Counter/Entity/Engine/IntList/LogLevel/模块）
+│   ├── demo.lua          # 手工绑定演示（Vec3/Counter/Engine）
+│   └── reflect_demo.lua  # 反射注入演示（任意 C++ 对象 -> Lua）
+├── script/               # Zig 脚本工程（WebAssembly 脚本语言侧）
+│   ├── build.zig         #   宿主扫描 src/*.zig 后生成（wasm32-freestanding）
+│   ├── binding/capella.zig # 宿主烘焙后生成：类型/枚举/apiId/包装函数
+│   ├── src/              #   用户 Zig 脚本（每个文件一个 wasm 模块）
+│   └── wasm/             #   字节码缓存（zig build --prefix 输出; git 忽略）
+├── docs/wasm-zig-runtime-design.md  # Zig/WASM 运行时设计方案（含 C++ 伪代码）
+└── lua/                  # 项目自己的 Lua 代码（脚本/模块，非解释器源码）
+    └── annotations/      #   C++ 注入 API 的 EmmyLua 类型声明（供 IDE 静态分析）
 ```
 
 ## 构建
@@ -62,6 +78,39 @@ build\sandbox.exe sandbox\reflect_demo.lua
                                      :: 反射注入演示（luacpp::Class, 任意 C++ 对象 -> Lua）
 ```
 
+> 注：当前 `sandbox/Main.cpp` 是 Zig/WASM 沙箱全流程 demo（Lua REPL 入口暂
+> 由 demo 取代；Lua 绑定代码仍在 `lua-compiler/` 中）。
+
+## Zig/WebAssembly 脚本运行时（反射 → C API → WASM）
+
+```
+sandbox.exe                          # 全流程: 烘焙 → 生成绑定 → zig build → WAMR 运行 → 宿主断言
+sandbox.exe demo_math                # 只运行指定脚本
+sandbox.exe --list-apis              # 打印反射烘焙出的 60+ API 表
+sandbox.exe --no-compile             # 跳过 zig 编译(用 script/wasm 缓存字节码)
+sandbox.exe --zig E:\...\zig.exe     # 指定 zig 编译器(默认: CAPELLA_ZIG > PATH > 已知路径)
+```
+
+- 脚本语言是 **Zig**（`script/src/*.zig`，每个文件一个 wasm 模块，入口
+  `pub fn main`）；宿主启动时用反射注册表自动生成
+  `script/binding/capella.zig` 与 `script/build.zig`，再调用外部 `zig build`
+  产出字节码到 `script/wasm/`（zig 编译器由宿主定位，仓库不附带）；
+- WASM 运行时是内嵌的 **WAMR**（经典/快速解释器，`capella::wamr` 静态库）；
+- C++ API 经 `infra::reflect` 注册后**零手写绑定**：烘焙器把构造器/方法/
+  字段/属性/自由函数/注入对象映射为固定 C thunk（`cap_dispatch0..8`）的
+  数据表，Zig 侧生成同名包装函数与 apiId 常量；
+- 演示 API：`Vec3`（值类型/字段/静态/命名构造器）、`Counter`（有状态）、
+  `Entity`（字符串/属性对）、`Engine`（宿主注入/借用返回/重载/默认参数）、
+  `IntList`（容器/越界异常）、`LogLevel`（枚举）、`demo_math`/`demo_str`/
+  `demo_log`（自由函数模块）；
+- 错误语义：C++ 异常不跨 C 帧，转 `capella.lastError()` 错误通道；
+  wasm 内存越界由 WAMR 校验并 trap；
+- 演示输出末尾的 `host-side verification` 断言校验脚本对宿主 C++ 对象的
+  **真实副作用**（清空实体、句柄零泄漏、引擎可复用）。
+
+完整设计（槽位模型/句柄表/伪代码/安全边界）见
+[docs/wasm-zig-runtime-design.md](docs/wasm-zig-runtime-design.md)。
+
 ## 反射注入（infra::reflect → Lua）
 
 基于 [`infra/reflect`](infra/reflect)（declare/define/resolve 三阶段注册管线 +
@@ -71,9 +120,9 @@ VM"工业级注入流程，桥接层在
 
 ```
 C++ 类型                        宿主启动
-REFLECT_EXPORT/MEMBERS ──┐      LuaReflectBridge::registerBuiltins()
-REFLECT_ENUM             ─┼─→  TypeRegistry::bootstrap()   （declare/define/resolve/发布）
-REFLECT_MODULE           ─┘      LuaReflectBridge::bake(L)  （元表/字段/属性/方法组/构造器/枚举/模块）
+REFL_TYPE ───────────┐       LuaReflectBridge::registerBuiltins()
+REFL_ENUM            ─┼─→    TypeRegistry::bootstrap()   （declare/define/resolve/发布）
+REFL_MODULES         ─┘      LuaReflectBridge::bake(L)  （元表/字段/属性/方法组/构造器/枚举/模块）
                                  Bridge.push_ref(L, ...)    （引用注入, 带保活锚）
 ```
 
